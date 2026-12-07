@@ -95,14 +95,14 @@ clicks: 0
   <div class="case-row">
     <div class="case-row-text">
       <h3>阶段 3：Prefix Down 全量搜索</h3>
-      <p>3,200 个配置 · 14 种 Tile × Split-K</p>
+      <p>3,200 个配置 · 真实图配对验证</p>
     </div>
     <div class="case-row-vis">
       <div class="vis-track">
         <div class="vis-chip is-a">Split-K = 1..32 / Stream-K</div>
         <div class="vis-chip is-a">Sw1/2/4/8 M/N</div>
         <div class="vis-arrow">──▶</div>
-        <div class="vis-chip is-b">820.7 → 494.5 µs（−40%）</div>
+        <div class="vis-chip is-b">真实图 723.8 → 521.1 µs（−28%）</div>
       </div>
     </div>
   </div>
@@ -348,10 +348,10 @@ Thor 每波并发 $W = \lfloor 20 / (c_M \cdot c_N) \rfloor$ 个 cluster；A、B
 
 <div class="state-matrix">
 
-| 算子与 Tile / Swizzle | Cold / Warm | L2 Miss | L2 BW% | DRAM MBU |
+| 算子与 Tile / Swizzle | 真实图内耗时 | L2 Miss | L2 BW% | DRAM MBU |
 | :--- | :---: | :---: | :---: | :---: |
-| Patch `256×256×64` `Sw1M` | 20.4 / 16.6 µs | <span class="state-ok">2.23M</span> | 33.1% | 42.3% |
-| Projector `256×256×64` `Sw4M` | 36.8 / 26.5 µs | <span class="state-ok">6.25M</span> | 32.8% | 64.0% |
+| Patch `256×256×64` `Sw1M` | 20.4 µs | <span class="state-ok">2.23M</span> | 33.1% | 42.3% |
+| Projector `256×256×64` `Sw4M` | 39.5 µs | <span class="state-ok">6.25M</span> | 32.8% | 64.0% |
 
 </div>
 
@@ -398,19 +398,19 @@ Shape 768×4304×1152（27 次/请求），Grid 6×17（10 clusters/wave），A 
 
 ::right::
 
-### 实测对比（Tile `128×128×64`）
+### 真实图内实测（Tile `128×128×64`）
 
 <div class="aside-table">
 
-| 候选 | Cold / Warm | L2 Miss | 下游 FC2 |
+| 候选 | 真实图 FC1 | 真实图 FC2 | 4 组链路差 |
 | :--- | :---: | :---: | :--- |
-| **Sw1M** | 75.7 / 69.0 µs | 11.23M | 基准 |
-| 3×2 | 75.8 / 69.3 µs | 11.23M | 4 组慢 4.31 µs |
-| Sw2M | 73.8 / 69.5 µs | 11.23M | 慢 3.5–4.4 µs |
+| **Sw1M** | 77.0 µs | 59.8 µs | 基准 |
+| 3×2 | 76.4 µs | 61.5 µs | 慢 4.31 µs |
+| Sw2M | 76.8 µs | 65.5 µs | 慢 3.5–5.5 µs |
 
 </div>
 
-2SM 256×256 未融合版 L2 BW 60.0%、MBU 77.6%；当前融合版 `Sw1M` 已触及 Miss 下限。
+FC2 孤立 Cold 需 86.0 µs，真实图因承接 FC1 热输出降至 59.8 µs；改 FC1 顺序会破坏该收益。
 
 ::takeaway::
 
@@ -446,14 +446,14 @@ M = 50 小于 Tile_M = 64，M 方向只有 1 个 cluster（Grid 1×32 与 1×8�
 
 ::right::
 
-### 实测对比（Tile Size 与带宽）
+### 真实图内实测（Tile Size 与带宽）
 
 <div class="aside-table">
 
-| 算子与 Tile | Cold / Warm | L2 BW% | MBU |
+| 算子与 Tile | 真实图耗时 | L2 BW% | MBU |
 | :--- | :---: | :---: | :---: |
-| Gate/Up `64×64×128` `Sw1N` | 38.5 / 15.4 µs | 21.8% | 67.3% |
-| Down `64×64×64` `Sw1M` | 38.9 / 17.4 µs | 22.1% | 65.5% |
+| Gate/Up `64×64×128` `Sw1N` | 39.7 µs | 21.8% | 67.3% |
+| Down `64×64×64` `Sw1M` | 43.1 µs | 22.1% | 65.5% |
 
 </div>
 
@@ -499,12 +499,12 @@ Shape 968×16384×2048（34 次/请求），A = 3.78M，B = 64M（2× L2）；Gr
 
 <div class="aside-table">
 
-| 方案 | 实测 Cold | L2 Miss | L2 BW% | MBU |
+| 方案 | 真实图 / Cold | L2 Miss | L2 BW% | MBU |
 | :--- | :---: | :---: | :---: | :---: |
-| **原生** | **401 µs** | **67.84M** | 59.5% | **85.3%** |
-| Sw4N | 410 µs | 67.85M | 88.0% | 69.0% |
-| Sw8N | 721 µs | 67.85M | — | 38.7% |
-| Sw1N | 1,153 µs | 258.58M | — | 86.2% |
+| **原生** | **411–417 µs** | **67.84M** | 59.5% | **85.3%** |
+| Sw4N | 410 µs (Cold) | 67.85M | 88.0% | 69.0% |
+| Sw8N | 721 µs (Cold) | 67.85M | — | 38.7% |
+| Sw1N | 1,153 µs (Cold) | 258.58M | — | 86.2% |
 
 </div>
 
@@ -545,19 +545,19 @@ Shape 968×2048×16384（17 次/请求），A = 30.25M（占 L2 95%），B = 64M
 
 ::right::
 
-### Split-K = 1 实测（首读 94.25M）
+### Split-K = 1 真实图实测（首读 94.25M）
 
 <div class="aside-table">
 
-| 方案 | 实测 Cold | L2 Miss | L2 BW% | MBU |
+| 方案 | 真实图耗时 | L2 Miss | L2 BW% | MBU |
 | :--- | :---: | :---: | :---: | :---: |
-| 原生 cuBLAS | 820.7 µs | 170.8M | 36.5% | 84.3% |
-| 256×128 Sw1N | 757.5 µs | 178.1M | 48.0% | 78.5% |
-| 256×128 Sw1M | 1,188 µs | 299.7M | — | 77.2% |
+| 原生 cuBLAS | 723.8 µs | 170.8M | 36.5% | 84.3% |
+| 256×128 Snake1N | 798.2 µs | 163.7M | 48.0% | 78.5% |
+| 256×128 Sw1M | 1,188 µs* | 299.7M | — | 77.2% |
 
 </div>
 
-84.3% MBU 全被额外 80 MiB 重读吃掉，仅调 2D Swizzle 无法解决容量不足。
+真实图中上游 `GeLU*Up` 让原生比孤立 Cold（820.7 µs）快约 97 µs，但 2D Swizzle 仍落后原生 52–104 µs/层。
 
 ::takeaway::
 
@@ -586,111 +586,107 @@ Tile `256×256×64 (2SM) C2×1`（Grid 4×8，10 clusters/wave）：沿 K 维切
   a-label="A · 30.3M (沿 K 切)"
   b-label="B · 64M (沿 K 切)"
   :modes="[
-    { id: 'sp6', label: 'Split-K=6 (最优 · 494.5µs)', pattern: 'sw1n', splitK: 6 },
+    { id: 'sp8', label: 'Split-K=8 (真实图 521µs)', pattern: 'sw1n', splitK: 8 },
+    { id: 'sp6', label: 'Split-K=6 (真实图 538µs)', pattern: 'sw1n', splitK: 6 },
     { id: 'sp3', label: 'Split-K=3 (31.4M≈L2)', pattern: 'sw1m', splitK: 3 },
-    { id: 'sp4', label: 'Split-K=4 (23.6M<L2)', pattern: 'sw1m', splitK: 4 },
     { id: 'sp1', label: 'Split-K=1 (超 L2)', pattern: 'sw1m', splitK: 1 }
   ]"
 />
 
 ::right::
 
-### 为什么 `Split-K = 6` 优于 `Split-K = 3–4`
+### 真实 π0.5 图内逐层实测（第 8 层）
 
 <div class="aside-table">
 
-| Split-K | 单段 A+B | L2 Miss | Cold |
+| Split-K | 单段 A+B | L2 Miss | 真实图耗时 |
 | :--- | :---: | :---: | :---: |
-| 1 | 94.3M | 178.9M | 780.6 µs |
-| 3 | 31.4M | 105.5M | 504.3 µs |
-| 4 | 23.6M | 95.4M | 507.4 µs |
-| **6** | **15.7M** | **94.5M** | **494.5 µs** |
+| 原生 (1) | 94.3M | 170.8M | 723.8 µs |
+| 3 | 31.4M | 105.5M | 594.2 µs |
+| 4 | 23.6M | 95.4M | 594.9 µs |
+| 6 | 15.7M | 94.5M | 537.7 µs |
+| **8** | **11.8M** | **94.4M** | **521.1 µs** |
 
 </div>
 
-`Split-K = 3` 仅刚好装下 `A+B`，加上部分和与相邻段切换仍溢出 11M；`Split-K = 6`（约 50% L2）消除全部容量未命中。
+真实推理中存在上游热输入与下游归约，`Split-K = 6–8` 比 `3–4` 再快 57–74 µs/层。
 
 ::takeaway::
 
-动画直观显示：沿 K 维切分至 Split-K = 6 后，每段 A+B 仅占约一半 L2，为部分和与下段预取留出余量
+接入真实 π0.5 推理图后，Split-K = 6–8 每层实测降至 521–538 µs（较原生 724 µs 省 186–203 µs/层）
 
 ::footer::
 
-<span>阶段 3 · Prefix Down Split-K 切分动画</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>阶段 3 · Prefix Down Split-K 切分动画与真实图耗时</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 ---
 
-# 阶段 3 全量搜索：3,200 组 Tile × Split-K × Swizzle 实测结果
+# 阶段 3 全量搜索：3,200 组扫描与真实 π0.5 推理图验证
 
 ::lead::
 
-完整枚举 14 种 Tile Size × Cluster × Split-K（1..32 与 Stream-K）× Sw1/2/4/8 M/N，验证全局最优解位于 `Split-K = 6–8`。
+先枚举 14 种 Tile Size × Cluster × Split-K（1..32）× Swizzle，再将关键档位接入完整 π0.5 CUDA Graph 实测真实耗时。
 
 ::left::
 
 <div class="summary-table">
 
-| 方案（Tile Size · Cluster · Swizzle） | Split-K | 单段 A+B | 实测 Cold P50 | L2 Read Miss | L2 BW% | DRAM MBU | Tensor Core |
+| 方案（Tile Size · Cluster · Swizzle） | Split-K | 单段 A+B | 真实图内耗时 (第 8 层) | 较原生省时 / 层 | L2 Read Miss | L2 BW% | DRAM MBU |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 原生 cuBLASLt（256×200×64） | 1 | 94.3M | 820.7 µs | 170.8M (1.81×) | 36.5% | 84.3% | 32.3% |
-| CUTLASS `256×256×128` 2SM `C2×1` `Sw1M` | Stream-K | — | 693.5 µs | — | — | — | — |
-| CUTLASS `256×256×64` 2SM `C2×2` `Sw1N` | 2 | 47.1M | 520.3 µs | 112.9M (1.20×) | 43.3% | 79.5% | 44.8% |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw4M` | 3 | 31.4M | 504.3 µs | 105.5M (1.12×) | 54.2% | 72.6% | 41.7% |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw2N` | 4 | 23.6M | 507.4 µs | 95.4M (1.01×) | 56.5% | 66.0% | 42.5% |
-| **CUTLASS `256×256×64` 2SM `C2×1` `Sw2N`** | **6** | **15.7M** | **494.5 µs** | **94.5M (1.00×)** | **66.3%** | **72.5%** | **48.0%** |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw1N` | 8 | 11.8M | 497.7 µs | 94.4M (1.00×) | 68.7% | 72.0% | 47.6% |
-| CUTLASS `256×256×128` 2SM `C2×1` `Sw1N` | 16 | 5.9M | 540.5 µs | 94.4M (1.00×) | 75.1% | 69.4% | 45.8% |
-| CUTLASS `256×256×128` 2SM `C2×1` `Sw1M` | 32 | 2.9M | 613.3 µs | — | — | — | — |
+| 原生 cuBLASLt（256×200×64） | 1 | 94.3M | 723.8 µs | 基准 | 170.8M (1.81×) | 36.5% | 84.3% |
+| CUTLASS `256×128×64` 2SM `Snake1N` | 1 | 94.3M | 798.2 µs | +74.4 µs | 163.7M (1.74×) | 48.0% | 78.5% |
+| CUTLASS `256×256×64` 2SM `C2×1` `Sw4M` | 3 | 31.4M | 594.2 µs | −128.9 µs | 105.5M (1.12×) | 54.2% | 72.6% |
+| CUTLASS `256×256×64` 2SM `C2×1` `Sw2N` | 4 | 23.6M | 594.9 µs | −132.1 µs | 95.4M (1.01×) | 56.5% | 66.0% |
+| CUTLASS `256×256×64` 2SM `C2×1` `Sw2N` | 6 | 15.7M | 537.7 µs | −186.1 µs | 94.5M (1.00×) | 66.3% | 72.5% |
+| **CUTLASS `256×256×64` 2SM `C2×1` `Sw1N`** | **8** | **11.8M** | **521.1 µs** | **−205.8 µs** | **94.4M (1.00×)** | **68.7%** | **72.0%** |
+| CUTLASS `256×256×128` 2SM `C2×1` `Sw1N` | 16 | 5.9M | 540.5 µs (Cold) | — | 94.4M (1.00×) | 75.1% | 69.4% |
 
 </div>
 
 ::takeaway::
 
-Split-K 呈现清晰 U 型曲线：3–4 刚好装入 L2，6–8 达到全局最优（494.5 µs），12–32 因归约开销回升
+真实推理中因上游已预热部分 A，原生从 821 降至 724 µs；Split-K = 6–8 仍在真实图内稳定快 186–206 µs/层（17 层省 3.2–3.4 ms）
 
 ::footer::
 
-<span>阶段 3 · Prefix Down 3,200 组全量搜索</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>阶段 3 · Prefix Down 真实推理图配对结果</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 <!--
-各 Tile Size 在全量搜索中的最优 Cold P50：
-- 256×256×64 (2SM, e1): 494.5 µs (Split-K=6, Sw2N, rel_l2=0.00012)
-- 256×256×128 (2SM, e1): 511.2 µs (Split-K=8)
-- 256×256×64 (2SM, e0): 516.0 µs (Split-K=5)
-- 128×256×64 (1SM, e1): 518.1 µs (Split-K=5)
-- 256×128×64 (2SM, e0/e1): 546.8 / 572.1 µs
-- 128×128×64 (1SM): 621.5 µs；64×256×64 (1SM): 671.7 µs；64×128×64 (1SM): 780.0 µs。
-完整数据保存在 profile/pi05-swizzle-diagnosis-20261206/analysis/prefix-down-splitk-sweep.json。
+完整 π0.5 CUDA Graph（含 Vision + Prefix 17 层 + 10 步 Action）配对结果（profile/pi05-swizzle-diagnosis-20261206/analysis/prefix-down-splitk-graph.json）：
+- Split-K=3 (Sw4M)：第 0/8/16 层分别为 599.0 / 594.2 / 611.1 µs（原生 724.2 / 723.1 / 726.0 µs），动作输出 rel_l2 = 0.0034。
+- Split-K=4 (Sw2N)：第 0/8/16 层分别为 593.4 / 594.9 / 590.9 µs，动作输出 rel_l2 = 0.0037。
+- Split-K=6 (Sw2N)：第 0/8/16 层分别为 540.2 / 537.7 / 539.3 µs（每层省 184–187 µs），无标记整图配对中位省 4.59 ms，rel_l2 = 0.0039。
+- Split-K=8 (Sw1N)：第 0/8/16 层分别为 527.0 / 521.1 / 530.0 µs（每层省 196–206 µs），无标记整图配对中位省 2.85 ms，rel_l2 = 0.0038。
 -->
 
 ---
 
-# 总结：全量主要 GEMM 的最优方案与实测指标
+# 总结：全量主要 GEMM 的最优方案与真实推理图耗时
 
 ::lead::
 
-汇总三类矩阵的理论最优 Tile Size、Swizzle / Split-K、实测耗时、L2 带宽利用率与 DRAM MBU。
+汇总三类矩阵的最优 Tile Size、Swizzle / Split-K、真实 π0.5 图内耗时、L2 带宽利用率与 DRAM MBU。
 
 ::left::
 
 <div class="summary-table">
 
-| 分类 | 主要 GEMM | 最优配置（Tile Size + Swizzle / Split-K） | 实测 Cold / Warm | L2 Read Miss | L2 BW% | DRAM MBU |
+| 分类 | 主要 GEMM | 最优配置（Tile Size + Swizzle / Split-K） | 真实图内耗时 | L2 Read Miss | L2 BW% | DRAM MBU |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
-| 第 1 类 | Vision Patch | `256×256×64` 2SM · `Sw1M` | 20.4 / 16.6 µs | 2.23M (1.03×) | 33.1% | 42.3% |
-| 第 1 类 | Vision FC1+GELU | `128×128×64` 1SM · `Sw1M`（保 FC2） | 75.7 / 69.0 µs | 11.23M (1.01×) | 60.0%* | 77.6%* |
-| 第 1 类 | Vision Projector | `256×256×64` 2SM · `Sw4M`（M 直扫） | 36.8 / 26.5 µs | 6.25M (1.01×) | 32.8% | 64.0% |
-| 第 1 类 | Action Gate/Up、Down | `64×64×128` / `64×64×64` 1SM · `Sw1N`/`Sw1M` | 38.5 / 38.9 µs | 8.14 / 8.43M | 22.0% | 66.4% |
-| 第 1 类 | 其余原生（FC2/QKV/Q/O） | 原生 cuBLAS（工作集 ≤ 17.5M） | 6.1–73.7 µs | 贴近首读 | 29–53% | 69–76% |
-| 第 2 类 | Prefix Gate/Up | 原生 cuBLAS（留 A 3.78M，B 读一次） | 401 µs | 67.84M (1.00×) | 59.5% | 85.3% |
-| 第 3 类 | **Prefix Down（新最优）** | **`256×256×64` 2SM · `Split-K=6` · `Sw2N`** | **494.5 µs**（原 820.7） | **94.45M (1.00×)** | **66.3%** | **72.5%** |
+| 第 1 类 | Vision Patch | `256×256×64` 2SM · `Sw1M` | 20.4 µs | 2.23M (1.03×) | 33.1% | 42.3% |
+| 第 1 类 | Vision FC1+GELU | `128×128×64` 1SM · `Sw1M`（保 FC2） | 77.0 µs | 11.23M (1.01×) | 60.0%* | 77.6%* |
+| 第 1 类 | Vision FC2 / Projector | 原生 / `256×256×64` 2SM · `Sw4M` | 59.8 / 39.5 µs | 贴近首读 | 33–53% | 64–74% |
+| 第 1 类 | Prefix Q / K | 原生 cuBLAS（工作集 5.3–15.6M） | 61.4 / 18.4 µs | 贴近首读 | 29–49% | 70–76% |
+| 第 1 类 | Action Gate/Up、Down | `64×64×128` / `64×64×64` 1SM · `Sw1N`/`Sw1M` | 39.7 / 43.1 µs | 8.14 / 8.43M | 22.0% | 66.4% |
+| 第 2 类 | Prefix Gate/Up | 原生 cuBLAS（留 A 3.78M，B 读一次） | 411–417 µs | 67.84M (1.00×) | 59.5% | 85.3% |
+| 第 3 类 | **Prefix Down（新改进）** | **`256×256×64` 2SM · `Split-K=8/6`** | **521–538 µs**（原 724） | **94.4M (1.00×)** | **66–69%** | **72.0%** |
 
 </div>
 
 ::takeaway::
 
-前两类已由现有配置触及首读下限；第 3 类 Prefix Down 经 3,200 组全量搜索定位到 Split-K = 6 全局最优，提速 40%
+以真实推理图内耗时为准：前两类已达最优，第 3 类 Prefix Down 经 Split-K = 6–8 改进后每层提速 26%–28%（17 层省 3.2–3.4 ms）
 
 ::footer::
 
-<span>总结 · 全量主要 GEMM 实测指标</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>总结 · 全量主要 GEMM 真实推理实测指标</span><span>{{ $page }} / {{ $nav.total }}</span>
