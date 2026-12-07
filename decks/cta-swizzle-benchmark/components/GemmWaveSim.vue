@@ -5,6 +5,7 @@ export interface SwizzleMode {
   id: string
   label: string
   pattern: 'sw1m' | 'sw1n' | 'sw4n' | 'sw8n' | 'rect3x2' | 'snake1n'
+  splitK?: number
 }
 
 const props = withDefaults(defineProps<{
@@ -33,6 +34,7 @@ let timer: ReturnType<typeof setInterval> | null = null
 
 const visCols = computed(() => props.displayCols ?? props.cols)
 const currentMode = computed(() => props.modes[modeIdx.value] ?? props.modes[0])
+const splitK = computed(() => Math.max(1, currentMode.value.splitK ?? 1))
 
 interface TileVisit {
   r: number
@@ -40,7 +42,7 @@ interface TileVisit {
   dummy: boolean
 }
 
-const visitOrder = computed<TileVisit[]>(() => {
+const singleSliceOrder = computed<TileVisit[]>(() => {
   const R = props.rows
   const C = visCols.value
   const pat = currentMode.value.pattern
@@ -79,19 +81,22 @@ const visitOrder = computed<TileVisit[]>(() => {
   return out
 })
 
-const totalWaves = computed(() => Math.max(1, Math.ceil(visitOrder.value.length / props.perWave)))
-const safeWave = computed(() => ((waveIdx.value % totalWaves.value) + totalWaves.value) % totalWaves.value)
+const wavesPerSlice = computed(() => Math.max(1, Math.ceil(singleSliceOrder.value.length / props.perWave)))
+const totalSteps = computed(() => wavesPerSlice.value * splitK.value)
+const safeStep = computed(() => ((waveIdx.value % totalSteps.value) + totalSteps.value) % totalSteps.value)
+const activeKSlice = computed(() => Math.floor(safeStep.value / wavesPerSlice.value))
+const sliceWave = computed(() => safeStep.value % wavesPerSlice.value)
 
 const activeTiles = computed(() => {
-  const start = safeWave.value * props.perWave
-  return visitOrder.value.slice(start, start + props.perWave)
+  const start = sliceWave.value * props.perWave
+  return singleSliceOrder.value.slice(start, start + props.perWave)
 })
 
 const doneKeySet = computed(() => {
-  const start = safeWave.value * props.perWave
+  const start = sliceWave.value * props.perWave
   const set = new Set<string>()
   for (let i = 0; i < start; i++) {
-    const t = visitOrder.value[i]
+    const t = singleSliceOrder.value[i]
     if (!t.dummy) set.add(`${t.r},${t.c}`)
   }
   return set
@@ -110,17 +115,17 @@ const activeRows = computed(() => new Set(activeTiles.value.filter(t => !t.dummy
 const activeCols = computed(() => new Set(activeTiles.value.filter(t => !t.dummy).map(t => t.c)))
 const dummyCount = computed(() => activeTiles.value.filter(t => t.dummy).length)
 
-const aMiB = computed(() => activeRows.value.size * props.aBandMiB)
-const bMiB = computed(() => activeCols.value.size * props.bBandMiB)
+const aMiB = computed(() => (activeRows.value.size * props.aBandMiB) / splitK.value)
+const bMiB = computed(() => (activeCols.value.size * props.bBandMiB) / splitK.value)
 const waveTotalMiB = computed(() => aMiB.value + bMiB.value)
 const isOverflow = computed(() => waveTotalMiB.value > 32)
 const isBThrash = computed(() =>
+  splitK.value === 1 &&
   currentMode.value.pattern === 'sw1n' &&
   props.bBandMiB * props.cols > 32 &&
-  safeWave.value >= Math.ceil(visCols.value / props.perWave),
+  sliceWave.value >= Math.ceil(visCols.value / props.perWave),
 )
 
-// Clean thin polyline overlay (1.8px non-scaling stroke, zero distorted circles)
 const pathPoints = computed(() => {
   return activeTiles.value
     .filter(t => !t.dummy)
@@ -128,7 +133,6 @@ const pathPoints = computed(() => {
     .join(' ')
 })
 
-// L2 bar percentages
 const maxBarMiB = computed(() => Math.max(32, waveTotalMiB.value * 1.12))
 const aPct = computed(() => (aMiB.value / maxBarMiB.value) * 100)
 const bPct = computed(() => (bMiB.value / maxBarMiB.value) * 100)
@@ -140,7 +144,7 @@ function selectMode(idx: number) {
 }
 function step(delta: number) {
   playing.value = false
-  waveIdx.value = (safeWave.value + delta + totalWaves.value) % totalWaves.value
+  waveIdx.value = (safeStep.value + delta + totalSteps.value) % totalSteps.value
 }
 function togglePlay() {
   playing.value = !playing.value
@@ -150,7 +154,7 @@ watch(modeIdx, () => { waveIdx.value = 0 })
 
 onMounted(() => {
   timer = setInterval(() => {
-    if (playing.value) waveIdx.value = (waveIdx.value + 1) % totalWaves.value
+    if (playing.value) waveIdx.value = (waveIdx.value + 1) % totalSteps.value
   }, props.intervalMs)
 })
 onBeforeUnmount(() => {
@@ -176,47 +180,70 @@ onBeforeUnmount(() => {
       </div>
       <div class="gemm-sim-stepper">
         <button type="button" class="gemm-step-btn" @click="step(-1)">◀</button>
-        <span class="gemm-wave-text">Wave {{ safeWave + 1 }}/{{ totalWaves }}</span>
+        <span class="gemm-wave-text">
+          <template v-if="splitK > 1">K{{ activeKSlice + 1 }}/{{ splitK }} · </template>W{{ sliceWave + 1 }}/{{ wavesPerSlice }}
+        </span>
         <button type="button" class="gemm-step-btn" @click="step(1)">▶</button>
         <button type="button" class="gemm-step-btn" @click="togglePlay">{{ playing ? '⏸' : '▶' }}</button>
       </div>
     </div>
 
-    <!-- Minimal Matrix Layout -->
-    <div class="gemm-board">
+    <!-- Matrix Layout with K-dimension Split-K slicing -->
+    <div class="gemm-board" :class="{ 'has-splitk': splitK > 1 }">
       <div class="gemm-corner">
         <span class="gemm-axis-tag">{{ aLabel }}</span>
       </div>
 
+      <!-- Matrix B: rows = splitK (K-slices), cols = visCols -->
       <div class="gemm-b-area">
         <div class="gemm-axis-tag">{{ bLabel }}</div>
-        <div class="gemm-b-grid" :style="{ gridTemplateColumns: `repeat(${visCols}, minmax(0, 1fr))` }">
-          <div
-            v-for="c in visCols"
-            :key="'b-' + c"
-            class="gemm-b-cell"
-            :class="{
-              'is-active': activeCols.has(c - 1) && !isBThrash,
-              'is-alert': activeCols.has(c - 1) && isBThrash,
-            }"
-          />
-        </div>
-      </div>
-
-      <div class="gemm-a-grid" :style="{ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }">
         <div
-          v-for="r in rows"
-          :key="'a-' + r"
-          class="gemm-a-cell"
-          :class="{
-            'is-active': activeRows.has(r - 1) && !isOverflow,
-            'is-alert': activeRows.has(r - 1) && isOverflow,
+          class="gemm-b-grid"
+          :style="{
+            gridTemplateColumns: `repeat(${visCols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${splitK}, minmax(0, 1fr))`,
           }"
         >
-          <span>A{{ r - 1 }}</span>
+          <template v-for="ks in splitK" :key="'bk-' + ks">
+            <div
+              v-for="c in visCols"
+              :key="'b-' + ks + '-' + c"
+              class="gemm-b-cell"
+              :class="{
+                'is-active': ks - 1 === activeKSlice && activeCols.has(c - 1) && !isBThrash,
+                'is-alert': ks - 1 === activeKSlice && activeCols.has(c - 1) && isBThrash,
+                'is-kdone': ks - 1 < activeKSlice,
+              }"
+            />
+          </template>
         </div>
       </div>
 
+      <!-- Matrix A: rows = rows, cols = splitK (K-slices) -->
+      <div
+        class="gemm-a-grid"
+        :style="{
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${splitK}, minmax(0, 1fr))`,
+        }"
+      >
+        <template v-for="r in rows" :key="'ar-' + r">
+          <div
+            v-for="ks in splitK"
+            :key="'a-' + r + '-' + ks"
+            class="gemm-a-cell"
+            :class="{
+              'is-active': ks - 1 === activeKSlice && activeRows.has(r - 1) && !isOverflow,
+              'is-alert': ks - 1 === activeKSlice && activeRows.has(r - 1) && isOverflow,
+              'is-kdone': ks - 1 < activeKSlice,
+            }"
+          >
+            <span v-if="splitK === 1">A{{ r - 1 }}</span>
+          </div>
+        </template>
+      </div>
+
+      <!-- Matrix C cluster grid -->
       <div class="gemm-c-wrap">
         <div
           class="gemm-c-grid"
@@ -242,7 +269,6 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
-        <!-- Sleek 1.8px path line -->
         <svg class="gemm-path-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
           <polyline
             v-if="pathPoints"
@@ -294,13 +320,13 @@ onBeforeUnmount(() => {
 }
 .gemm-sim-modes {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 .gemm-btn {
-  padding: 3px 10px;
+  padding: 3px 9px;
   font-family: var(--deck-font);
-  font-size: 15px;
+  font-size: 14.5px;
   border: 1px solid var(--deck-line);
   border-radius: 4px;
   background: var(--deck-surface);
@@ -328,17 +354,21 @@ onBeforeUnmount(() => {
 }
 .gemm-wave-text {
   font-family: var(--deck-mono);
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--deck-accent);
-  min-width: 78px;
+  min-width: 86px;
   text-align: center;
 }
 
 .gemm-board {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  grid-template-rows: 48px 180px;
+  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-rows: 54px 174px;
   gap: 8px 10px;
+}
+.gemm-board.has-splitk {
+  grid-template-columns: 112px minmax(0, 1fr);
+  grid-template-rows: 74px 154px;
 }
 .gemm-corner {
   display: flex;
@@ -364,7 +394,10 @@ onBeforeUnmount(() => {
 .gemm-b-cell {
   background: var(--deck-surface);
   border: 1px solid var(--deck-line);
-  border-radius: 3px;
+  border-radius: 2px;
+}
+.gemm-b-cell.is-kdone {
+  background: #f6efe2;
 }
 .gemm-b-cell.is-active {
   background: var(--deck-warm-light);
@@ -377,7 +410,7 @@ onBeforeUnmount(() => {
 
 .gemm-a-grid {
   display: grid;
-  gap: 3px;
+  gap: 2px;
 }
 .gemm-a-cell {
   display: flex;
@@ -388,7 +421,10 @@ onBeforeUnmount(() => {
   color: var(--deck-muted);
   background: var(--deck-surface);
   border: 1px solid var(--deck-line);
-  border-radius: 3px;
+  border-radius: 2px;
+}
+.gemm-a-cell.is-kdone {
+  background: #edf2f8;
 }
 .gemm-a-cell.is-active {
   background: var(--deck-accent-light);
