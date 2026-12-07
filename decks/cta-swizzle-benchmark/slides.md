@@ -520,136 +520,72 @@ Prefix Gate/Up 应让小 A 留在 L2、避免重读 64M 的 B；原生路径已�
 
 ---
 
-# 第 3 类：Prefix Down 原有 2D Swizzle 无法装入 32 MiB L2
+# 第 3 类：Prefix Down 的 Split-K 切分与 L2 组成
 
 ::lead::
 
-Shape 968×2048×16384（17 次/请求），A = 30.25M（占 L2 95%），B = 64M；Split-K = 1 时无论怎么调 Swizzle 都会反复重读。
+Shape 968×2048×16384（17 次/请求），Tile `256×256×64 (2SM) C2×1`：对比 `Split-K = 1` 与 `Split-K = 8` 在 32 MiB L2 中的组成。
 
 ::left::
 
-<GemmWaveSim
-  :rows="2"
-  :cols="16"
-  :per-wave="5"
-  :a-band-mi-b="16.0"
-  :b-band-mi-b="4.0"
-  a-label="A · 30.3M"
-  b-label="B · 64M（16 列）"
-  :modes="[
-    { id: 'sw1n', label: 'Sw1N (留半块 A)', pattern: 'sw1n' },
-    { id: 'snake1n', label: 'Snake1N (折返)', pattern: 'snake1n' },
-    { id: 'sw1m', label: 'Sw1M (超 32M)', pattern: 'sw1m' }
-  ]"
-/>
+<SplitKL2Sim />
 
 ::right::
 
-### Split-K = 1 真实图实测（首读 94.25M）
+### 真实 π0.5 图内实测（第 8 层）
 
 <div class="aside-table">
 
-| 方案 | 真实图耗时 | L2 Miss | L2 BW% | MBU |
-| :--- | :---: | :---: | :---: | :---: |
-| 原生 cuBLAS | 723.8 µs | 170.8M | 36.5% | 84.3% |
-| 256×128 Snake1N | 798.2 µs | 163.7M | 48.0% | 78.5% |
-| 256×128 Sw1M | 1,188 µs* | 299.7M | — | 77.2% |
-
-</div>
-
-真实图中上游 `GeLU*Up` 让原生比孤立 Cold（820.7 µs）快约 97 µs，但 2D Swizzle 仍落后原生 52–104 µs/层。
-
-::takeaway::
-
-Split-K = 1 时 A 已接近占满 L2，所有 2D Swizzle 的 L2 read miss 都高达首读量的 1.8–3.2 倍
-
-::footer::
-
-<span>第 3 类（A ≈ 32M，B &gt; 32M）· Prefix Down 瓶颈诊断</span><span>{{ $page }} / {{ $nav.total }}</span>
-
----
-
-# 第 3 类改进：Prefix Down 的 Split-K 切分动画与 L2 驻留
-
-::lead::
-
-Tile `256×256×64 (2SM) C2×1`（Grid 4×8，10 clusters/wave）：沿 K 维切分后，单段 A + B 直接落入 32 MiB L2。
-
-::left::
-
-<GemmWaveSim
-  :rows="4"
-  :cols="8"
-  :per-wave="10"
-  :a-band-mi-b="7.5625"
-  :b-band-mi-b="8.0"
-  a-label="A · 30.3M (沿 K 切)"
-  b-label="B · 64M (沿 K 切)"
-  :modes="[
-    { id: 'sp8', label: 'Split-K=8 (真实图 521µs)', pattern: 'sw1n', splitK: 8 },
-    { id: 'sp6', label: 'Split-K=6 (真实图 538µs)', pattern: 'sw1n', splitK: 6 },
-    { id: 'sp3', label: 'Split-K=3 (31.4M≈L2)', pattern: 'sw1m', splitK: 3 },
-    { id: 'sp1', label: 'Split-K=1 (超 L2)', pattern: 'sw1m', splitK: 1 }
-  ]"
-/>
-
-::right::
-
-### 真实 π0.5 图内逐层实测（第 8 层）
-
-<div class="aside-table">
-
-| Split-K | 单段 A+B | L2 Miss | 真实图耗时 |
+| 方案 | L2 Miss | L2 BW% | 真实图耗时 |
 | :--- | :---: | :---: | :---: |
-| 原生 (1) | 94.3M | 170.8M | 723.8 µs |
-| 3 | 31.4M | 105.5M | 594.2 µs |
-| 4 | 23.6M | 95.4M | 594.9 µs |
-| 6 | 15.7M | 94.5M | 537.7 µs |
-| **8** | **11.8M** | **94.4M** | **521.1 µs** |
+| 原生 (`K=1`) | 170.8M | 36.5% | 723.8 µs |
+| Split-K=3 | 105.5M | 54.2% | 594.2 µs |
+| Split-K=6 | 94.5M | 66.3% | 537.7 µs |
+| **Split-K=8** | **94.4M** | **68.7%** | **521.1 µs** |
 
 </div>
 
-真实推理中存在上游热输入与下游归约，`Split-K = 6–8` 比 `3–4` 再快 57–74 µs/层。
+`Split-K = 8` 让单段 A + B + 部分和仅占 19.3 MiB，消除约 76 MiB 额外重读，每层省 203 µs。
 
 ::takeaway::
 
-接入真实 π0.5 推理图后，Split-K = 6–8 每层实测降至 521–538 µs（较原生 724 µs 省 186–203 µs/层）
+Split-K = 8 将单段输入与部分和整体装入 32 MiB L2，真实图每层耗时从 723.8 降至 521.1 µs（17 层省 3.4 ms）
 
 ::footer::
 
-<span>阶段 3 · Prefix Down Split-K 切分动画与真实图耗时</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>第 3 类（A ≈ 32M，B &gt; 32M）· Prefix Down Split-K</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 ---
 
-# 阶段 3 全量搜索：3,200 组扫描与真实 π0.5 推理图验证
+# 阶段 3 全量搜索：继续增大 Split-K 与 Stream-K 是否有收益？
 
 ::lead::
 
-先枚举 14 种 Tile Size × Cluster × Split-K（1..32）× Swizzle，再将关键档位接入完整 π0.5 CUDA Graph 实测真实耗时。
+枚举 3,200 组 Tile × Cluster × Split-K（1..32）× Swizzle：收益在 `Split-K = 6–8` 见顶，继续增大或改用 Stream-K 均变慢。
 
 ::left::
 
 <div class="summary-table">
 
-| 方案（Tile Size · Cluster · Swizzle） | Split-K | 单段 A+B | 真实图内耗时 (第 8 层) | 较原生省时 / 层 | L2 Read Miss | L2 BW% | DRAM MBU |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 原生 cuBLASLt（256×200×64） | 1 | 94.3M | 723.8 µs | 基准 | 170.8M (1.81×) | 36.5% | 84.3% |
-| CUTLASS `256×128×64` 2SM `Snake1N` | 1 | 94.3M | 798.2 µs | +74.4 µs | 163.7M (1.74×) | 48.0% | 78.5% |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw4M` | 3 | 31.4M | 594.2 µs | −128.9 µs | 105.5M (1.12×) | 54.2% | 72.6% |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw2N` | 4 | 23.6M | 594.9 µs | −132.1 µs | 95.4M (1.01×) | 56.5% | 66.0% |
-| CUTLASS `256×256×64` 2SM `C2×1` `Sw2N` | 6 | 15.7M | 537.7 µs | −186.1 µs | 94.5M (1.00×) | 66.3% | 72.5% |
-| **CUTLASS `256×256×64` 2SM `C2×1` `Sw1N`** | **8** | **11.8M** | **521.1 µs** | **−205.8 µs** | **94.4M (1.00×)** | **68.7%** | **72.0%** |
-| CUTLASS `256×256×128` 2SM `C2×1` `Sw1N` | 16 | 5.9M | 540.5 µs (Cold) | — | 94.4M (1.00×) | 75.1% | 69.4% |
+| 方案（Tile Size · Cluster · Swizzle） | Split-K | 单段 A+B | 真实图 / Cold | L2 Miss | L2 BW% | DRAM MBU |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 原生 cuBLASLt（`256×200×64`） | 1 | 94.3M | 723.8 µs (图) | 170.8M (1.81×) | 36.5% | 84.3% |
+| CUTLASS `256×256×128` 2SM `Sw1M` | Stream-K | 跨 K 段 | 693.5 µs (Cold) | 未对齐 K 段 | — | — |
+| CUTLASS `256×256×64` 2SM `Sw4M` | 3 | 31.4M | 594.2 µs (图) | 105.5M (1.12×) | 54.2% | 72.6% |
+| CUTLASS `256×256×64` 2SM `Sw2N` | 6 | 15.7M | 537.7 µs (图) | 94.5M (1.00×) | 66.3% | 72.5% |
+| **CUTLASS `256×256×64` 2SM `Sw1N`** | **8** | **11.8M** | **521.1 µs (图)** | **94.4M (1.00×)** | **68.7%** | **72.0%** |
+| CUTLASS `256×256×128` 2SM `Sw1N` | 16 | 5.9M | 540.5 µs (Cold) | 94.4M (1.00×) | 75.1% | 69.4% |
+| CUTLASS `256×256×128` 2SM `Sw1M` | 32 | 2.9M | 613.3 µs (Cold) | 归约暴增 | — | — |
 
 </div>
 
 ::takeaway::
 
-真实推理中因上游已预热部分 A，原生从 821 降至 724 µs；Split-K = 6–8 仍在真实图内稳定快 186–206 µs/层（17 层省 3.2–3.4 ms）
+Split-K &gt; 8 时 Miss 已无法再降、部分和归约开销反增；Stream-K 让各 SM 跨不同 K 区间，无法同步锁住单段 L2
 
 ::footer::
 
-<span>阶段 3 · Prefix Down 真实推理图配对结果</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>阶段 3 · Split-K 边界与 Stream-K 对照</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 <!--
 完整 π0.5 CUDA Graph（含 Vision + Prefix 17 层 + 10 步 Action）配对结果（profile/pi05-swizzle-diagnosis-20261206/analysis/prefix-down-splitk-graph.json）：
