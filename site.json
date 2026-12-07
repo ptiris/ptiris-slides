@@ -6,6 +6,11 @@
       "slug": "inference-infra",
       "title": "Introduction to Inference Infra",
       "description": "从模型评测与机器人任务出发，理解推理中的计算、网络与存储。"
+    },
+    {
+      "slug": "cta-swizzle-benchmark",
+      "title": "π0.5 CTA Swizzle 与 L2 驻留分析",
+      "description": "NVIDIA Thor（20 SM、32 MiB L2）上 CTA Swizzle 扫描实测复盘与各主要 GEMM 的 L2 驻留分析。"
     }
   ]
 }
