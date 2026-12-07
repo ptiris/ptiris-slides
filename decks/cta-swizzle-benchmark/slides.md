@@ -1,10 +1,10 @@
 ---
 theme: default
-title: π0.5 CTA Swizzle 与 L2 驻留分析
+title: π0.5 Tile Size、CTA Swizzle 与 L2 驻留分析
 titleTemplate: '%s'
 info: |
-  NVIDIA Thor（20 SM、32 MiB L2）在 BF16、Prefix968、H50、10 步推理配置下，
-  CTA Swizzle 对 L2 驻留的影响与各主要 GEMM 的理论及实测分析。
+  NVIDIA Thor（20 SM、32 MiB L2、273 GB/s LPDDR5X）在 BF16、Prefix968、H50、10 步配置下，
+  Tile Size 与 CTA Swizzle 搜索过程、L2/DRAM 带宽利用率、实测耗时及 Prefix Down Split-K 优化结果。
 colorSchema: light
 aspectRatio: 16/9
 canvasWidth: 1280
@@ -16,17 +16,17 @@ drawings:
   persist: false
 htmlAttrs:
   lang: zh-CN
-exportFilename: pi05-cta-swizzle-analysis
+exportFilename: cta-swizzle-benchmark
 defaults:
   layout: lecture
 class: cover-page
 clicks: 0
 ---
 
-# π0.5 CTA Swizzle 与 L2 驻留分析
+# π0.5 Tile Size、CTA Swizzle 与 L2 驻留分析
 
 <!--
-本讲分析 NVIDIA Thor（20 SM、32 MiB L2）在当前 BF16、Prefix968、H50、10 步配置下，CTA Swizzle 对 L2 驻留的实际影响。
+本讲基于 NVIDIA Thor（20 SM、32 MiB L2、273 GB/s LPDDR5X），完整展示 Tile Size 与 CTA Swizzle 的搜索过程、各算子的实测耗时、L2 带宽利用率与 DRAM 带宽利用率（MBU），并展示针对 Prefix Down（A 接近 32 MiB）通过 Split-K 切分实现 L2 Read Miss 降至理论下限（94.40 MiB）、耗时从 820.7 µs 降至 492.5 µs 的新结果。
 -->
 
 ---
@@ -40,10 +40,10 @@ clicks: 0
 
 <div class="outline-map" role="group" aria-label="讲解顺序">
   <ol class="outline-rows">
-    <li><span class="outline-topic">扫描没有带来提升的三种情况</span><span class="outline-description">跨波重读增加、L2 读请求增加、下游变慢</span></li>
-    <li><span class="outline-topic">按 32 MiB L2 划分的三类矩阵</span><span class="outline-description">A 与 B 的体积决定谁留在 L2</span></li>
-    <li><span class="outline-topic">按三类顺序分析主要 GEMM</span><span class="outline-description">数据分片动画与实测 L2 结果</span></li>
-    <li><span class="outline-topic">当前配置的 L2 驻留结论</span><span class="outline-description">理论最优与现状对照</span></li>
+    <li><span class="outline-topic">Tile Size 与 CTA Swizzle 搜索过程</span><span class="outline-description">从单核 Tile 扫描到 Swizzle 与 Split-K 搜索</span></li>
+    <li><span class="outline-topic">仅调 Swizzle 没有带来提升的三种情况</span><span class="outline-description">跨波重读增加、无效填充与下游算子变慢</span></li>
+    <li><span class="outline-topic">按 32 MiB L2 划分的三类矩阵</span><span class="outline-description">A 与 B 的体积决定谁能留在 L2</span></li>
+    <li><span class="outline-topic">按三类顺序分析各主要 GEMM</span><span class="outline-description">实测耗时、L2 带宽利用率、DRAM MBU 与 Prefix Down Split-K 改进</span></li>
   </ol>
 </div>
 
@@ -53,19 +53,128 @@ clicks: 0
 
 ---
 
-# 扫描 CTA Swizzle 没有带来提升的三种情况
+# Tile Size、CTA Swizzle 与 Split-K 的三阶段搜索过程
 
 ::lead::
 
-Thor（20 SM、32 MiB L2）上，继续扫描 CTA Swizzle 出现了三种使 L2 收益落空的情况。
+在 Thor（20 SM、32 MiB L2、273 GB/s LPDDR5X）上，按“先定 Tile、再扫 Swizzle、最后对超 L2 算子做 Split-K”推进搜索。
 
 ::left::
 
-<div class="case-rows" role="group" aria-label="三种导致 Swizzle 扫描没有带来收益的情况">
+<div class="case-rows" role="group" aria-label="三阶段搜索过程">
+  <div class="case-row">
+    <div class="case-row-text">
+      <h3>阶段 1：Tile Size 扫描</h3>
+      <p>265 个目标配置 · 14 种 Tile</p>
+    </div>
+    <div class="case-row-vis">
+      <div class="vis-track">
+        <div class="vis-chip is-a">64×64 → 256×256</div>
+        <div class="vis-chip is-a">1SM / 2SM · K64 / K128</div>
+        <div class="vis-arrow">──▶</div>
+        <div class="vis-chip is-b">筛选各算子最快 Cold P50</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="case-row">
+    <div class="case-row-text">
+      <h3>阶段 2：CTA Swizzle 扫描</h3>
+      <p>固定 Tile，扫描映射与方向</p>
+    </div>
+    <div class="case-row-vis">
+      <div class="vis-track">
+        <div class="vis-chip is-a">Sw1–8 M/N</div>
+        <div class="vis-chip is-a">Band / Snake / 3×2</div>
+        <div class="vis-arrow">──▶</div>
+        <div class="vis-chip is-b">NCU + 同地址 + 整图复测</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="case-row">
+    <div class="case-row-text">
+      <h3>阶段 3：Prefix Down Split-K</h3>
+      <p>240 个配置 · 突破单段超 32M</p>
+    </div>
+    <div class="case-row-vis">
+      <div class="vis-track">
+        <div class="vis-chip is-a">Split-K = 2 / 4 / 8 / 16</div>
+        <div class="vis-chip is-a">256×256 / 128×256</div>
+        <div class="vis-arrow">──▶</div>
+        <div class="vis-chip is-b">820.7 → 492.5 µs（−40%）</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+::takeaway::
+
+阶段 1 确定基础 Tile 形态，阶段 2 验证 2D Swizzle 边界，阶段 3 用 Split-K 解决 Prefix Down 的 L2 容量不足
+
+::footer::
+
+<span>搜索过程总览</span><span>{{ $page }} / {{ $nav.total }}</span>
+
+<!--
+阶段 1（tile-size-sweep-20261202）：覆盖 Vision、Prefix、Action 全部 GEMM，每算子扫描 9–14 种 Tile（含 1SM/2SM、K=64/128、2–14 stages、CLC/Static），并接入整图配对（pi05-transformer-tiles-20261203）将 π0.5 整图 P50 从 88.15 ms 降至 82.84 ms。
+阶段 2（pi05-threadblock-swizzle-20261206）：固定各算子 Tile，扫描 Sw1–8 M/N、紧凑 Band、Snake 与 3×2，发现 2D Swizzle 在现有配置上已无额外收益。
+阶段 3（本次改进）：针对 Prefix Down（A=30.25M 接近 32M L2），编译并搜索 256×256×64 / 256×128×64 (2SM) 与 128×256×64 (1SM) 的 Split-K 与 Stream-K 配置（共 240 个有效组合），实测 Cold P50 降至 492.5 µs。
+-->
+
+---
+
+# 阶段 1：主要 GEMM 的 Tile Size 扫描跨度与实测耗时
+
+::lead::
+
+同一算子下不同 Tile Size 的 Cold P50 差距可达 1.3–2.2×，大 M/N 算子普遍由 2SM 大 Tile 胜出，小 M 算子由 1SM 64×64 胜出。
+
+::left::
+
+<div class="summary-table">
+
+| GEMM 算子 | 扫描 Tile 数 | 最慢 Tile (Cold µs) | 最快 CUTLASS Tile (Cold µs) | cuBLASLt (Cold µs) | L2 带宽利用率 | DRAM MBU |
+| :--- | :---: | :--- | :--- | :---: | :---: | :---: |
+| Vision Patch | 14 | 64×64 (26.6) | 256×128×64 2SM (**20.4**) | 20.5 | 33.1% / 41.6% | 42.3% / 65.2% |
+| Vision FC1 | 14 | 64×64 (115.6) | 256×256×64 2SM (**57.9**) | 74.3 | 60.0% / 45.5% | 77.6% / 58.3% |
+| Vision Projector | 14 | 64×64 (61.2) | 256×256×64 2SM (**36.8**) | 39.1 | 32.8% / 52.9% | 64.0% / 74.0% |
+| Prefix Gate/Up | 14 | 64×64 (924.4) | 256×256×64 2SM (**418.5**) | 428.0 | 88.0% / 59.5% | 69.0% / 85.3% |
+| Prefix Down | 14 | 64×64 (964.0) | 256×128×64 2SM (**757.5**) | 820.7 | 48.0% / 36.5% | 78.5% / 84.3% |
+| Prefix Q / O | 14 | 64×64 (129.6) | 256×256×64 2SM (**63.9**) | 73.7 | 46.7% / 49.3% | 75.6% / 76.4% |
+| Action Gate/Up | 9 | 64×256 (39.9) | 64×64×128 1SM (**38.5**) | 40.4 | 21.8% / 24.4% | 67.3% / 73.8% |
+| Action Down | 9 | 64×256 (41.3) | 64×64×64 1SM (**38.9**) | 43.3 | 22.1% / 24.8% | 65.5% / 73.6% |
+
+</div>
+
+::takeaway::
+
+Tile Size 扫描已把大多数算子推向 64%–85% DRAM MBU，仅 Prefix Down 在 Split-K=1 时仍因重读浪费近半显存带宽
+
+::footer::
+
+<span>阶段 1 · Tile Size 扫描全览</span><span>{{ $page }} / {{ $nav.total }}</span>
+
+<!--
+表中 L2 带宽利用率取 NCU 指标 lts__throughput.avg.pct_of_peak_sustained_elapsed（左为最快 CUTLASS，右为 cuBLASLt）；DRAM MBU 按 (L2 lookup miss bytes / NCU duration) / 273 GB/s 计算。
+Vision FC1 融合 bias+GELU 后实际选用 1SM 128×128×64（Cold 75.7 µs，Warm 69.0 µs）。
+-->
+
+---
+
+# 阶段 2：仅调 CTA Swizzle 没有带来提升的三种情况
+
+::lead::
+
+在固定 Tile 后继续扫描 2D CTA Swizzle，实验中出现了三种使 L2 收益落空的情况。
+
+::left::
+
+<div class="case-rows" role="group" aria-label="三种导致 2D Swizzle 扫描没有带来收益的情况">
   <div class="case-row">
     <div class="case-row-text">
       <h3>1. 单波变小，跨波重读增加</h3>
-      <p>Prefix Down <code>Sw1M</code>：<span class="tone-alert">Miss 175 → 300M</span></p>
+      <p>Prefix Down <code>Sw1M</code>：<span class="tone-alert">664 → 1,188 µs</span></p>
     </div>
     <div class="case-row-vis">
       <div class="vis-track">
@@ -85,8 +194,8 @@ Thor（20 SM、32 MiB L2）上，继续扫描 CTA Swizzle 出现了三种使 L2 
 
   <div class="case-row">
     <div class="case-row-text">
-      <h3>2. Miss 不变，L2 总读增加</h3>
-      <p>Gate/Up <code>Sw8N</code>：<span class="tone-alert">总读 506 → 1,014M</span></p>
+      <h3>2. M 轴填充导致无效调度</h3>
+      <p>Gate/Up <code>Sw8N</code>：<span class="tone-alert">419 → 721 µs</span></p>
     </div>
     <div class="case-row-vis">
       <div class="vis-track" style="gap: 5px;">
@@ -100,8 +209,8 @@ Thor（20 SM、32 MiB L2）上，继续扫描 CTA Swizzle 出现了三种使 L2 
         <div class="vis-chip is-pad" style="padding: 3px 8px;">空</div>
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-        <div class="vis-bar-row"><span>Sw4N</span><div class="vis-bar-fill" style="width: 50%; background: var(--deck-accent-light); border: 1px solid var(--deck-accent);"></div><span>506M</span></div>
-        <div class="vis-bar-row"><span>Sw8N</span><div class="vis-bar-fill" style="width: 100%; background: var(--deck-alert-light); border: 1px solid var(--deck-alert);"></div><span class="tone-alert">1,014M</span></div>
+        <div class="vis-bar-row"><span>Sw4N</span><div class="vis-bar-fill" style="width: 58%; background: var(--deck-accent-light); border: 1px solid var(--deck-accent);"></div><span>419 µs</span></div>
+        <div class="vis-bar-row"><span>Sw8N</span><div class="vis-bar-fill" style="width: 100%; background: var(--deck-alert-light); border: 1px solid var(--deck-alert);"></div><span class="tone-alert">721 µs</span></div>
       </div>
     </div>
   </div>
@@ -125,17 +234,11 @@ Thor（20 SM、32 MiB L2）上，继续扫描 CTA Swizzle 出现了三种使 L2 
 
 ::takeaway::
 
-当前各主要 GEMM 的 L2 read miss 已接近首读量，继续改 Swizzle 反而引起跨波重读、读请求翻倍或下游变慢
+当单核 L2 read miss 已接近输入首读量时，继续调整 2D CTA Swizzle 只会增加跨波重读、无效调度或拖慢下游算子
 
 ::footer::
 
-<span>为什么扫描没有带来提升</span><span>{{ $page }} / {{ $nav.total }}</span>
-
-<!--
-1. Prefix Down 改用 Sw1M 后，单波峰值虽从 50.25 降至 42.25 MiB，但每波仍超 32 MiB，A 被反复挤出，L2 read miss 从 175 增至 300/311 MiB，Tensor Core 活跃度从 31.7% 降至 19.0%。
-2. Prefix Gate/Up 改用 Sw8N 后，实际为 4 的 M 轴被补到 8，工作 ID 从 256 增至 512，L2 read miss 持平（67.85 MiB），L2 总读从 506 增至 1,014 MiB。
-3. Vision FC1 改用 3×2 后，改变 6.30 MiB 输出 C 的写回顺序，采样三层紧邻的 FC2 各慢 1.1–1.6 µs，同地址 4 组 FC1→FC2 链路合计慢 4.31 µs。
--->
+<span>阶段 2 · 为什么 2D Swizzle 扫描无收益</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 ---
 
@@ -209,13 +312,13 @@ Thor 每波并发 $W = \lfloor 20 / (c_M \cdot c_N) \rfloor$ 个 cluster；A、B
       </div>
     </div>
     <div class="regime-meta">Prefix Down</div>
-    <div class="regime-meta tone-warm">N 优先：只留一半 A，避免挤出</div>
+    <div class="regime-meta tone-warm">切分 K 维（Split-K）压入 32M L2</div>
   </div>
 </div>
 
 ::takeaway::
 
-选 M 优先还是 N 优先，取决于哪一块输入分片能稳定留在 32 MiB L2 中跨波复用
+前两类用 2D Swizzle 即可让较小矩阵留在 L2；第 3 类 A 已接近 32 MiB，必须沿 K 维切分才能消除重读
 
 ::footer::
 
@@ -245,33 +348,28 @@ Thor 每波并发 $W = \lfloor 20 / (c_M \cdot c_N) \rfloor$ 个 cluster；A、B
 
 <div class="state-matrix">
 
-| 算子与当前配置 | 首读 A+B | 实测 Cold Miss | 换向同地址差 |
-| :--- | :---: | :---: | :---: |
-| Patch `Sw1M` | 2.17M | <span class="state-ok">2.23M</span> | `Sw1N`: +0.006 µs |
-| Projector `Sw4M` | 6.19M | <span class="state-ok">6.25M</span> | `Sw2N/3N`: +0.26 / +0.50 µs |
+| 算子与当前配置 | Cold / Warm | L2 Miss | L2 BW% | DRAM MBU |
+| :--- | :---: | :---: | :---: | :---: |
+| Patch `Sw1M` | 20.4 / 16.6 µs | <span class="state-ok">2.23M</span> | 33.1% | 42.3% |
+| Projector `Sw4M` | 36.8 / 26.5 µs | <span class="state-ok">6.25M</span> | 32.8% | 64.0% |
 
 </div>
 
 ::right::
 
-### 驻留结论
+### Swizzle 对照
 
-Patch 仅 2 波，A、B 全程留在 L2。
+Patch 换 `Sw1N` 同地址差 +0.006 µs（持平）。
 
-Projector 的 `grid_M = 3 < 4`，`Sw4M` 等价于 M 直扫：留住 1.69M 的 A，跨波 B 重读最低（6.75M）。
+Projector 的 `grid_M = 3 < 4`，`Sw4M` 等价于 M 直扫；换 `Sw2N / Sw3N` 同地址慢 0.26 / 0.50 µs。
 
 ::takeaway::
 
-两算子 Cold L2 miss 已贴近首读量，当前 Sw1M 与 Sw4M 已获得良好 L2 驻留
+两算子 L2 read miss 已贴近首读量，当前 Sw1M 与 Sw4M 已获得良好 L2 驻留
 
 ::footer::
 
 <span>第 1 类（A+B+C &lt; 32M）· Vision Patch &amp; Projector</span><span>{{ $page }} / {{ $nav.total }}</span>
-
-<!--
-Patch：768×1152×592，2SM、256×256×64、cluster 2×1、Grid 3×5。
-Projector：768×2048×1152，2SM、256×256×64、cluster 2×2、Grid 3×4；Sw1M 与 Sw4M 生成相同的逻辑顺序。
--->
 
 ---
 
@@ -300,19 +398,19 @@ Shape 768×4304×1152（27 次/请求），Grid 6×17（10 clusters/wave），A 
 
 ::right::
 
-### 实测对比
+### 实测对比（首读 11.15M）
 
 <div class="aside-table">
 
-| 候选 | Cold Miss | L2 总读 | FC1→FC2 |
+| 候选 | Cold / Warm | L2 Miss | 下游 FC2 |
 | :--- | :---: | :---: | :--- |
-| **Sw1M** | 11.23M | 83.77M | 基准 |
-| 3×2 | 11.23M | 84.78M | 慢 4.31 µs |
-| Sw2M | 11.23M | 84.91M | FC2 慢 3.5–4.4 µs |
+| **Sw1M** | 75.7 / 69.0 µs | 11.23M | 基准 |
+| 3×2 | 75.8 / 69.3 µs | 11.23M | 4 组慢 4.31 µs |
+| Sw2M | 73.8 / 69.5 µs | 11.23M | 慢 3.5–4.4 µs |
 
 </div>
 
-`A+B` 首读 11.15M；`Sw1M` 已触底且不扰乱下游 FC2。
+2SM 256×256 未融合版 L2 BW 60.0%、MBU 77.6%；当前融合版 `Sw1M` 已触及 Miss 下限。
 
 ::takeaway::
 
@@ -321,10 +419,6 @@ Sw1M 让全部 A 留在 L2、每列 B 连续读完且不影响下游 FC2，当�
 ::footer::
 
 <span>第 1 类（A+B+C &lt; 32M）· Vision FC1+GELU</span><span>{{ $page }} / {{ $nav.total }}</span>
-
-<!--
-1SM、128×128×64、5 stages、cluster 1×2。grid_M=6 < 10，因此 Sw1M 每波覆盖全部 6 行 A (1.69M)，顺序消费 2–3 列 B，单波峰值 3.375 MiB。3×2 虽将固定分组峰值压至 3.094 MiB，但滑动 10-cluster 最大值仍为 3.375 MiB，且改变 C 写回顺序拖慢 FC2。
--->
 
 ---
 
@@ -356,59 +450,22 @@ M = 50 小于 Tile_M = 64，M 方向只有 1 个 cluster（Grid 1×32 与 1×8�
 
 <div class="aside-table">
 
-| 算子 | 首读 A+B | 实测 Miss | 换向时差 |
+| 算子 | Cold / Warm | L2 BW% | DRAM MBU |
 | :--- | :---: | :---: | :---: |
-| Gate/Up | 8.10M | 8.135M | +0.001 µs |
-| Down | 8.39M | 8.428M | +0.011 µs |
+| Gate/Up `Sw1N` | 38.5 / 15.4 µs | 21.8% | 67.3% |
+| Down `Sw1M` | 38.9 / 17.4 µs | 22.1% | 65.5% |
 
 </div>
 
-`rows = 1`，对调 raster 不改变逻辑访存顺序与 L2 计数。
+`rows = 1`，换向同地址差仅 0.001 / 0.011 µs，Miss（8.14 / 8.43M）贴近首读量。
 
 ::takeaway::
 
-M 方向只有 1 个 cluster 时，对调方向没有新的 L2 复用，当前 Miss 已贴近首读量
+M 方向只有 1 个 cluster 时，对调方向没有新的 L2 复用，当前 L2 read miss 已贴近首读量
 
 ::footer::
 
 <span>第 1 类（A+B+C &lt; 32M）· Action Gate/Up &amp; Down</span><span>{{ $page }} / {{ $nav.total }}</span>
-
-<!--
-Action Gate/Up：50×4096×1024，1SM、64×64×128、cluster 1×2、Sw1N（Cold 39.9 vs 42.9 µs）。
-Action Down：50×1024×4096，1SM、64×64×64、cluster 1×2、Sw1M（仅 16 CTA，1 波完成）。
--->
-
----
-
-# 第 1 类：其余原生 GEMM 的工作集均小于 32 MiB
-
-::lead::
-
-其余 Vision、Prefix 与 Action 算子总工作集在 0.16–17.45 MiB，全部能留在 32 MiB L2 中。
-
-::left::
-
-<div class="summary-table">
-
-| GEMM 算子 | Shape (M×N×K) | 总工作集 / L2 | 实测结果 |
-| :--- | :--- | :---: | :--- |
-| Vision FC2 | `768×1152×4304` | 17.45M (55%) | A 直接承接 FC1 热输出；CUTLASS 慢 0.54–0.68 ms |
-| Vision Packed QKV | `768×3456×1152` | 14.34M (45%) | 比分开投影省 0.247 ms，快于 CUTLASS 0.084 ms |
-| Vision O | `768×1152×1152` | 5.91M (18%) | CUTLASS 替换慢 23–110 µs |
-| Prefix Q / O | `968×2048×2048` | 15.56M (49%) | Cold Miss 11.83 ≈ 11.78M；Warm 原生 49.3 vs 50.3 µs |
-| Prefix K / V | `968×256×2048` | 5.25M (16%) | CUTLASS 替换整图差值跨零 |
-| Action QKV / O | `50×2560×1024` 等 | 4.29–5.34M | 3 组 CUTLASS 配置均无稳定整图优势 |
-| Action QKᵀ/AV、In/Out | `400×1024×256` 等 | 0.16–1.48M | 原生 Warm 8.0–8.2 µs，Cold 6.1–6.8 µs 领先 |
-
-</div>
-
-::takeaway::
-
-第 1 类其余算子全部落在 32 MiB L2 内，原生路径已充分驻留且耗时更低
-
-::footer::
-
-<span>第 1 类（A+B+C &lt; 32M）· 其余原生 GEMM</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 ---
 
@@ -442,36 +499,32 @@ Shape 968×16384×2048（34 次/请求），A = 3.78M，B = 64M（2× L2）；Gr
 
 <div class="aside-table">
 
-| 方案 | Cold Miss | L2 总读 | Cold |
-| :--- | :---: | :---: | :---: |
-| **原生** | **67.84M** | **372.8M** | **401 µs** |
-| Sw4N | 67.85M | 505.7M | 410 µs |
-| Sw1N | 258.58M | 508.0M | 1,153 µs |
-| Sw8N | 67.85M | 1,014.5M | 721 µs |
+| 方案 | 实测 Cold | L2 Miss | L2 BW% | MBU |
+| :--- | :---: | :---: | :---: | :---: |
+| **原生** | **401 µs** | **67.84M** | 59.5% | **85.3%** |
+| Sw4N | 410 µs | 67.85M | 88.0% | 69.0% |
+| Sw8N | 721 µs | 67.85M | — | 38.7% |
+| Sw1N | 1,153 µs | 258.58M | — | 86.2% |
 
 </div>
 
-M 优先让 A 留 L2；原生同 Miss 下总读少 133M。
+M 优先让 A 留 L2；原生与 `Sw4N` 同触首读下限，原生 DRAM MBU 更高且更稳。
 
 ::takeaway::
 
-Prefix Gate/Up 需要让小 A 留在 L2、避免重读 64M 的 B；原生路径在同 Miss 下 L2 总读更少
+Prefix Gate/Up 应让小 A 留在 L2、避免重读 64M 的 B；原生路径已达 85.3% MBU 且耗时最低
 
 ::footer::
 
 <span>第 2 类（A ≪ 32M，B &gt; 32M）· Prefix Gate/Up</span><span>{{ $page }} / {{ $nav.total }}</span>
 
-<!--
-Sw4N 与 Sw1M 每波保留全部 4 行 A (3.78M)，让每列 1 MiB 的 B 被 4 个 M cluster 连续消费完再换列，Miss 67.85 MiB 贴近首读下限 67.78 MiB。Sw1N 固定 1 行 A 扫完 64M 的 B，B 被重复冲刷 4 遍，Miss 暴增至 258.58 MiB。Sw8N 将 M=4 补到 8 导致 L2 总读翻倍至 1,014 MiB。
--->
-
 ---
 
-# 第 3 类：Prefix Down 每次只能让一半 A 留在 L2
+# 第 3 类：Prefix Down 原有 2D Swizzle 无法装入 32 MiB L2
 
 ::lead::
 
-Shape 968×2048×16384（17 次/请求），A = 30.25M（占 L2 95%），B = 64M；Grid 2×16（5 clusters/wave）。
+Shape 968×2048×16384（17 次/请求），A = 30.25M（占 L2 95%），B = 64M；Split-K = 1 时无论怎么调 Swizzle 都会反复重读。
 
 ::left::
 
@@ -492,62 +545,124 @@ Shape 968×2048×16384（17 次/请求），A = 30.25M（占 L2 95%），B = 64M
 
 ::right::
 
-### 实测对比
+### Split-K = 1 实测（首读 94.25M）
 
 <div class="aside-table">
 
-| 方案 | Cold Miss | L2 总读 | 表现 |
-| :--- | :---: | :---: | :--- |
-| **原生** | **170.8M** | **433.3M** | 真实图最快 |
-| Snake1N | 163.7M | 638.0M | Cold 627 µs |
-| Sw1N | 175.0M | 637.0M | TC 31.7% |
-| Sw1M | 300.0M | 620.1M | TC 20.4% |
+| 方案 | 实测 Cold | L2 Miss | L2 BW% | MBU |
+| :--- | :---: | :---: | :---: | :---: |
+| 原生 cuBLAS | 820.7 µs | 170.8M | 36.5% | 84.3% |
+| 256×128 Sw1N | 757.5 µs | 178.1M | 48.0% | 78.5% |
+| 256×128 Sw1M | 1,188 µs | 299.7M | — | 77.2% |
 
 </div>
 
-`Sw1M` 每波超 32M 挤出 A；原生总读少 205M，采样三层快 51–103 µs。
+84.3% MBU 全被额外 80 MiB 重读吃掉，仅调 2D Swizzle 无法解决容量不足。
 
 ::takeaway::
 
-A 接近 32 MiB 时必须沿 N 优先只留一半 A 在 L2；原生路径因 L2 总读更低而在真实图中胜出
+Split-K = 1 时 A 已接近占满 L2，所有 2D Swizzle 的 L2 read miss 都高达首读量的 1.8–3.2 倍
 
 ::footer::
 
-<span>第 3 类（A ≈ 32M，B &gt; 32M）· Prefix Down</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>第 3 类（A ≈ 32M，B &gt; 32M）· Prefix Down 瓶颈诊断</span><span>{{ $page }} / {{ $nav.total }}</span>
+
+---
+
+# 第 3 类改进：Prefix Down 引入 Split-K = 8 后提速 40%
+
+::lead::
+
+将 K = 16384 切分为 8 段（每段 K = 2048），单段 A（3.78M）+ B（8.00M）= 11.78M 轻松装入 32 MiB L2。
+
+::left::
+
+<div class="case-rows" role="group" aria-label="Prefix Down Split-K 切分前后对比">
+  <div class="case-row">
+    <div class="case-row-text">
+      <h3>切分前：Split-K = 1</h3>
+      <p>K = 16384 · <span class="tone-alert">超 L2 重读 84M</span></p>
+    </div>
+    <div class="case-row-vis">
+      <div class="vis-track">
+        <div class="vis-chip is-a">A = 30.25M</div>
+        <div class="vis-chip is-b">B = 64.00M</div>
+        <div class="vis-arrow is-alert">──▶</div>
+        <div class="vis-chip is-alert">L2 Miss 178.9M · 820.7 µs</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="case-row">
+    <div class="case-row-text">
+      <h3>切分后：Split-K = 8</h3>
+      <p>8 段 × K = 2048 · <span class="tone-ok">全留 L2</span></p>
+    </div>
+    <div class="case-row-vis">
+      <div class="vis-track">
+        <div class="vis-chip is-a">单段 A = 3.78M</div>
+        <div class="vis-chip is-b">单段 B = 8.00M</div>
+        <div class="vis-arrow">──▶</div>
+        <div class="vis-chip is-a">L2 Miss 94.4M · 492.5 µs</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="summary-table" style="margin-top: 10px;">
+
+| Prefix Down 搜索结果（256×256×64 2SM C2×1 等） | 实测 Cold P50 | L2 Read Miss | L2 带宽利用率 | DRAM MBU | Tensor Core |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 原生 cuBLASLt（K = 16384） | 820.7 µs | 170.81 MiB (1.81×) | 36.5% | 84.3% | 32.3% |
+| CUTLASS Split-K = 1 · Sw1M | 805.9 µs | 178.93 MiB (1.90×) | 36.5% | 77.5% | 29.8% |
+| CUTLASS Split-K = 4 · Sw2N | 507.4 µs | 95.41 MiB (1.01×) | 56.5% | 66.0% | 42.5% |
+| **CUTLASS Split-K = 8 · Sw4M（新胜者）** | **492.5 µs** | **94.40 MiB (1.00×)** | **68.7%** | **72.0%** | **47.6%** |
+
+</div>
+
+::takeaway::
+
+Split-K = 8 将 Prefix Down 的 L2 read miss 压到理论下限（94.40 vs 94.25 MiB），Cold 耗时从 820.7 降至 492.5 µs（17 层预计省 5.6 ms）
+
+::footer::
+
+<span>阶段 3 · Prefix Down Split-K 改进结果</span><span>{{ $page }} / {{ $nav.total }}</span>
 
 <!--
-CUTLASS G2-cold：2SM、256×128×64、9 stages、cluster 4×1，共 7 waves。
-Sw1N 前三波只用 1 条 A 行带 (16M = L2 一半)，留出空间给 B；Snake1N 在切到 A1 时反向扫 N，继续命中刚用完的末尾 B 列带，将 Miss 压至 163.7M。但原生 L2 总读仅 433.3M，在真实上游链路中显著更快。
+新胜者配置：256×256×64 (2SM)、Cluster 2×1、6 stages、StreamKScheduler(SplitK=8)、Sw4M。
+数值精度校验：相对 FP32 参考的 relative L2 = 0.00010（完全通过）。
+次优 1SM 方案：128×256×64 (1SM) C2×1 Split-K=8 Sw1M 为 511.1 µs（rel_l2 = 0.00010）。
+L2 Hit Rate 从 63.25% 跃升至 81.64%，L2 带宽利用率从 36.51% 提升至 68.65%，Tensor Core 活跃度从 29.79% 提升至 47.57%。
 -->
 
 ---
 
-# 总结：各主要 GEMM 的理论最优 Swizzle 与当前 L2 驻留
+# 总结：全量主要 GEMM 的最优方案与实测指标
 
 ::lead::
 
-按三类矩阵规模汇总理论最优 Swizzle、当前配置与实测 L2 驻留结论。
+汇总三类矩阵的理论最优切分与 Swizzle、实测耗时、L2 带宽利用率与 DRAM MBU。
 
 ::left::
 
 <div class="summary-table">
 
-| 分类 | 主要 GEMM | 理论最优 Swizzle | 当前配置 | 实测 L2 Miss / 驻留结论 |
-| :--- | :--- | :--- | :--- | :--- |
-| 第 1 类 | Vision Patch | 任意紧凑（3.85M 全留 L2） | `Sw1M` | <span class="tone-ok">良好</span> · Miss 2.23 ≈ 2.17M |
-| 第 1 类 | Vision FC1+GELU | M 优先（留 A 1.69M，保 FC2） | `Sw1M` | <span class="tone-ok">良好</span> · Miss 11.23 ≈ 11.15M |
-| 第 1 类 | Vision Projector | M 优先（留 A 1.69M，少重读 B） | `Sw4M` | <span class="tone-ok">良好</span> · Miss 6.25 ≈ 6.19M |
-| 第 1 类 | Action Gate/Up、Down | M 仅 1 cluster，两方向等价 | `Sw1N` / `Sw1M` | <span class="tone-ok">良好</span> · Miss 8.14 / 8.43M |
-| 第 1 类 | 其余原生 GEMM | 原生路径（工作集 ≤ 17.5M） | 原生 cuBLAS | <span class="tone-ok">良好</span> · 全部留在 32M L2 内 |
-| 第 2 类 | Prefix Gate/Up | M 优先（留 A 3.78M，B 读一次） | 原生 cuBLAS | <span class="tone-ok">良好</span> · Miss 67.84M，总读省 133M |
-| 第 3 类 | Prefix Down | N 优先蛇形（留一半 A 16M） | 原生 cuBLAS | <span class="tone-ok">当前最优</span> · 总读 433 vs 638M |
+| 分类 | 主要 GEMM | 最优配置（Tile + Swizzle / Split-K） | 实测 Cold / Warm | L2 Read Miss | L2 BW% | DRAM MBU |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| 第 1 类 | Vision Patch | 256×256 2SM · `Sw1M` | 20.4 / 16.6 µs | 2.23M (1.03×) | 33.1% | 42.3% |
+| 第 1 类 | Vision FC1+GELU | 128×128 1SM · `Sw1M`（保 FC2） | 75.7 / 69.0 µs | 11.23M (1.01×) | 60.0%* | 77.6%* |
+| 第 1 类 | Vision Projector | 256×256 2SM · `Sw4M`（M 直扫） | 36.8 / 26.5 µs | 6.25M (1.01×) | 32.8% | 64.0% |
+| 第 1 类 | Action Gate/Up、Down | 64×64 1SM · `Sw1N` / `Sw1M` | 38.5 / 38.9 µs | 8.14 / 8.43M | 22.0% | 66.4% |
+| 第 1 类 | 其余原生（FC2/QKV/Q/O） | 原生 cuBLAS（工作集 ≤ 17.5M） | 6.1–73.7 µs | 贴近首读 | 29–53% | 69–76% |
+| 第 2 类 | Prefix Gate/Up | 原生 cuBLAS（留 A 3.78M，B 读一次） | 401 µs | 67.84M (1.00×) | 59.5% | 85.3% |
+| 第 3 类 | **Prefix Down（新改进）** | **256×256 2SM · Split-K=8 · Sw4M** | **492.5 µs**（原 820.7） | **94.40M (1.00×)** | **68.7%** | **72.0%** |
 
 </div>
 
 ::takeaway::
 
-当前配置在所有主要 GEMM 上均已实现良好的 L2 驻留，继续调整 CTA Swizzle 已没有明显收益空间
+前两类已由现有配置触及 L2 首读下限；第 3 类 Prefix Down 经 Split-K = 8 改进后也达到 1.00× 首读下限并提速 40%
 
 ::footer::
 
-<span>总结 · 理论最优与当前 L2 驻留对照</span><span>{{ $page }} / {{ $nav.total }}</span>
+<span>总结 · 全量主要 GEMM 实测指标</span><span>{{ $page }} / {{ $nav.total }}</span>
